@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.widget.RemoteViews
@@ -19,11 +18,10 @@ import com.example.demo.data.Course
 import com.example.demo.data.ScheduleMeta
 import com.example.demo.data.ScheduleStore
 import java.util.Calendar
-import kotlin.math.abs
 
 /**
- * 桌面小组件：5 天 × 节次网格，显示每天要上的课。
- * 用 Bitmap 绘制（RemoteViews 无法做动态布局），点击整块打开 App。
+ * 桌面小组件：左右两栏「今天 / 明天」，列出当天课程（名称 + 地点 + 时间）。
+ * 用 Bitmap 绘制，点击整块打开 App。
  */
 class ScheduleWidgetProvider : AppWidgetProvider() {
 
@@ -46,20 +44,21 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        private val DAYS = listOf("一", "二", "三", "四", "五", "六", "日")
-        private val COLORS = intArrayOf(
-            0xFF4A7BD8.toInt(), 0xFF3AA88A.toInt(), 0xFFE0873F.toInt(), 0xFF8070C8.toInt(),
-            0xFFCC5A72.toInt(), 0xFF3E9BC2.toInt(), 0xFFB08A35.toInt(), 0xFF5C9270.toInt(),
-        )
+        private const val W = 1400
+        private const val H = 590
+        private val ACCENT = 0xFF2F6FD0.toInt()
+        private val TEXT = 0xFF2B2B2B.toInt()
+        private val GREY = 0xFF8A8A8A.toInt()
+        private val LINE = 0x22000000.toInt()
 
-        /** 课程数据变化后主动刷新所有小组件 */
         fun refresh(context: Context) {
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, ScheduleWidgetProvider::class.java))
             if (ids.isNotEmpty()) {
-                val intent = Intent(context, ScheduleWidgetProvider::class.java)
-                intent.action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
-                intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+                val intent = Intent(context, ScheduleWidgetProvider::class.java).apply {
+                    action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+                }
                 context.sendBroadcast(intent)
             }
         }
@@ -74,7 +73,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             )
         }
 
-        // ---------- 日期工具 ----------
+        // ---------- 日期 ----------
         private fun zoneOff(): Int {
             val c = Calendar.getInstance()
             return c.get(Calendar.ZONE_OFFSET) + c.get(Calendar.DST_OFFSET)
@@ -101,26 +100,18 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             return if (d == Calendar.SUNDAY) 7 else d - 1
         }
 
-        private fun monthDay(epochDay: Long): String {
-            val c = calOf(epochDay)
-            return "${c.get(Calendar.DAY_OF_MONTH)}"
-        }
-
         private fun weekOf(epochDay: Long, termStart: Long?): Int? {
             if (termStart == null) return null
             return (((epochDay - termStart) / 7) + 1).toInt()
         }
 
+        private fun md(epochDay: Long): String {
+            val c = calOf(epochDay)
+            return "%d.%d".format(c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+        }
+
         // ---------- 绘制 ----------
         private fun buildBitmap(context: Context): Bitmap {
-            val w = 1400
-            val h = 760
-            val headerH = 118
-            val leftW = 74
-            val periods = ClassTime.PERIOD_COUNT
-            val rowH = (h - headerH).toFloat() / periods
-            val colW = (w - leftW).toFloat() / 5f
-
             var meta: ScheduleMeta? = null
             var courses: List<Course> = emptyList()
             runCatching {
@@ -130,94 +121,105 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 }
             }
 
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
             val cv = Canvas(bmp)
-            cv.drawColor(0x00000000)
-
-            val bg = Paint().apply { color = 0xF2FFFFFF.toInt() }
-            cv.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), 36f, 36f, bg)
-
-            val tx = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2B2B2B.toInt() }
-            val sub = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF8A8A8A.toInt() }
+            val bg = Paint().apply { color = 0xFFF7F8FA.toInt() }
+            cv.drawRoundRect(RectF(0f, 0f, W.toFloat(), H.toFloat()), 40f, 40f, bg)
 
             val t0 = today()
-            // 表头：今天 + 4 天
-            for (i in 0 until 5) {
-                val day = t0 + i
-                val dow = dowOf(day)
-                val cx = leftW + colW * (i + 0.5f)
-                if (i == 0) {
-                    tx.textSize = 40f
-                    tx.color = 0xFFE53935.toInt()
-                    tx.textAlign = Paint.Align.CENTER
-                    cv.drawText("今天", cx, 46f, tx)
-                    tx.textSize = 48f
-                    cv.drawText(monthDay(day), cx, 96f, tx)
-                    tx.color = 0xFF2B2B2B.toInt()
-                } else {
-                    sub.textSize = 30f
-                    sub.textAlign = Paint.Align.CENTER
-                    cv.drawText("周" + DAYS[dow - 1], cx, 46f, sub)
-                    tx.textSize = 40f
-                    tx.textAlign = Paint.Align.CENTER
-                    cv.drawText(monthDay(day), cx, 96f, tx)
-                }
-            }
+            val t1 = t0 + 1
+            val title = meta?.className?.takeIf { it.isNotBlank() } ?: "狮课表"
 
-            // 节次列
-            sub.textSize = 20f
-            for (p in 1..periods) {
-                val y = headerH + rowH * (p - 1) + rowH / 2 + 6
-                sub.textAlign = Paint.Align.CENTER
-                cv.drawText("$p", leftW / 2f, y, sub)
-            }
-
-            // 横线
-            val line = Paint().apply { color = 0x14000000; strokeWidth = 2f }
-            for (p in 0..periods) {
-                val y = headerH + rowH * p
-                cv.drawLine(leftW.toFloat(), y, w.toFloat(), y, line)
-            }
-
-            // 课程块
-            val nameP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 22f
+            // 顶部：左标题 / 右日期
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = TEXT
+                textSize = 40f
                 isFakeBoldText = true
             }
-            val rect = RectF()
-            for (i in 0 until 5) {
-                val day = t0 + i
-                val dow = dowOf(day)
-                val wk = weekOf(day, meta?.termStartEpochDay)
-                courses.filter { c ->
-                    !c.isOther && c.day == dow && c.periodStart >= 1 &&
-                        (wk == null || c.activeInWeek(wk))
-                }.sortedBy { it.periodStart }.forEach { c ->
-                    val s = c.periodStart.coerceIn(1, periods)
-                    val e = c.periodEnd.coerceIn(s, periods)
-                    val x0 = leftW + colW * i + 4f
-                    val x1 = leftW + colW * (i + 1) - 4f
-                    val y0 = headerH + rowH * (s - 1) + 3f
-                    val y1 = headerH + rowH * e - 3f
-                    rect.set(x0, y0, x1, y1)
-                    val cp = Paint().apply {
-                        color = COLORS[abs(c.name.hashCode()) % COLORS.size]
-                    }
-                    cv.drawRoundRect(rect, 10f, 10f, cp)
-                    // 课程名（每行 2 个字，最多 4 行）
-                    nameP.textAlign = Paint.Align.LEFT
-                    var text = c.name
-                    var lineY = y0 + 26f
-                    while (text.isNotEmpty() && lineY < y1 - 4f) {
-                        val chunk = text.take(4)
-                        text = text.drop(4)
-                        cv.drawText(chunk, x0 + 8f, lineY, nameP)
-                        lineY += 26f
-                    }
-                }
+            cv.drawText(title, 40f, 72f, tp)
+
+            val wk = weekOf(t0, meta?.termStartEpochDay)
+            val right = buildString {
+                append(md(t0))
+                if (wk != null) append("  第${wk}周")
+                append("  周" + "一二三四五六日"[dowOf(t0) - 1])
             }
+            val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = GREY
+                textSize = 30f
+                textAlign = Paint.Align.RIGHT
+            }
+            cv.drawText(right, W - 40f, 72f, rp)
+
+            // 中间竖分隔
+            val ln = Paint().apply { color = LINE; strokeWidth = 2f }
+            cv.drawLine(W / 2f, 108f, W / 2f, H - 30f, ln)
+
+            // 两栏
+            drawColumn(cv, courses, meta?.termStartEpochDay, t0, 40f, "今天", W / 2f - 40f)
+            drawColumn(cv, courses, meta?.termStartEpochDay, t1, W / 2f + 40f, "明天", W / 2f - 60f)
+
             return bmp
+        }
+
+        private fun drawColumn(
+            cv: Canvas,
+            courses: List<Course>,
+            termStart: Long?,
+            day: Long,
+            x0: Float,
+            label: String,
+            maxWidth: Float,
+        ) {
+            val dow = dowOf(day)
+            val wk = weekOf(day, termStart)
+            val head = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = GREY
+                textSize = 30f
+            }
+            cv.drawText(label, x0, 148f, head)
+
+            val list = courses.filter { c ->
+                !c.isOther && c.day == dow && c.periodStart >= 1 &&
+                    (wk == null || c.activeInWeek(wk))
+            }.sortedBy { it.periodStart }
+
+            if (list.isEmpty()) {
+                val empty = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = GREY
+                    textSize = 30f
+                }
+                cv.drawText("${label}暂无课程", x0 + 20f, 300f, empty)
+                return
+            }
+
+            val nameP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = TEXT
+                textSize = 34f
+                isFakeBoldText = true
+            }
+            val subP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = GREY
+                textSize = 26f
+            }
+            val bar = RectF()
+            var y = 180f
+            for (c in list.take(4)) {
+                if (y > H - 70f) break
+                val color = 0xFF2F6FD0.toInt()
+                bar.set(x0, y, x0 + 8f, y + 96f)
+                cv.drawRoundRect(bar, 4f, 4f, Paint().apply { this.color = color })
+
+                cv.drawText(c.name, x0 + 22f, y + 34f, nameP)
+                val loc = listOf(c.campus, c.room).filter { it.isNotBlank() }.joinToString(" ")
+                if (loc.isNotBlank()) {
+                    val short = if (loc.length > 13) loc.take(13) + "…" else loc
+                    cv.drawText(short, x0 + 22f, y + 66f, subP)
+                }
+                val time = "${ClassTime.start(c.periodStart)} - ${ClassTime.end(c.periodEnd)}"
+                cv.drawText(time, x0 + 22f, y + 94f, subP)
+                y += 130f
+            }
         }
     }
 }

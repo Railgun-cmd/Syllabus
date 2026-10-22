@@ -60,6 +60,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.demo.data.ClassTime
 import com.example.demo.data.Course
 import com.example.demo.data.ScheduleMeta
+import com.example.demo.widget.ScheduleWidgetProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
@@ -173,6 +174,11 @@ private fun nowMinutesOfDay(): Int {
 fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     val meta by vm.meta.collectAsState()
     val courses by vm.courses.collectAsState()
+    val widgetCtx = LocalContext.current
+    // 课表变化后刷新桌面小组件
+    LaunchedEffect(courses) {
+        runCatching { ScheduleWidgetProvider.refresh(widgetCtx) }
+    }
     val importState by vm.importState.collectAsState()
 
     val today = remember { todayEpochDay() }
