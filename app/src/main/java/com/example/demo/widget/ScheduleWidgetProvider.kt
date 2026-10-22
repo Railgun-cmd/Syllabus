@@ -45,7 +45,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
 
     companion object {
         private const val W = 1400
-        private const val H = 590
+        private const val H = 620
         private val ACCENT = 0xFF2F6FD0.toInt()
         private val TEXT = 0xFF2B2B2B.toInt()
         private val GREY = 0xFF8A8A8A.toInt()
@@ -133,10 +133,10 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             // 顶部：左标题 / 右日期
             val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = TEXT
-                textSize = 40f
+                textSize = 56f
                 isFakeBoldText = true
             }
-            cv.drawText(title, 40f, 72f, tp)
+            cv.drawText(title, 40f, 96f, tp)
 
             val wk = weekOf(t0, meta?.termStartEpochDay)
             val right = buildString {
@@ -146,14 +146,14 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             }
             val rp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = GREY
-                textSize = 30f
+                textSize = 42f
                 textAlign = Paint.Align.RIGHT
             }
-            cv.drawText(right, W - 40f, 72f, rp)
+            cv.drawText(right, W - 40f, 96f, rp)
 
             // 中间竖分隔
             val ln = Paint().apply { color = LINE; strokeWidth = 2f }
-            cv.drawLine(W / 2f, 108f, W / 2f, H - 30f, ln)
+            cv.drawLine(W / 2f, 140f, W / 2f, H - 26f, ln)
 
             // 两栏
             drawColumn(cv, courses, meta?.termStartEpochDay, t0, 40f, "今天", W / 2f - 40f)
@@ -175,9 +175,9 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             val wk = weekOf(day, termStart)
             val head = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = GREY
-                textSize = 30f
+                textSize = 42f
             }
-            cv.drawText(label, x0, 148f, head)
+            cv.drawText(label, x0, 192f, head)
 
             val list = courses.filter { c ->
                 !c.isOther && c.day == dow && c.periodStart >= 1 &&
@@ -187,38 +187,38 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             if (list.isEmpty()) {
                 val empty = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = GREY
-                    textSize = 30f
+                    textSize = 40f
                 }
-                cv.drawText("${label}暂无课程", x0 + 20f, 300f, empty)
+                cv.drawText("${label}暂无课程", x0 + 12f, 340f, empty)
                 return
             }
 
             val nameP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = TEXT
-                textSize = 34f
+                textSize = 50f
                 isFakeBoldText = true
             }
             val subP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = GREY
-                textSize = 26f
+                textSize = 36f
             }
             val bar = RectF()
-            var y = 180f
-            for (c in list.take(4)) {
-                if (y > H - 70f) break
+            var y = 226f
+            for (c in list.take(3)) {
+                if (y > H - 96f) break
                 val color = 0xFF2F6FD0.toInt()
-                bar.set(x0, y, x0 + 8f, y + 96f)
+                bar.set(x0, y, x0 + 10f, y + 150f)
                 cv.drawRoundRect(bar, 4f, 4f, Paint().apply { this.color = color })
 
-                cv.drawText(c.name, x0 + 22f, y + 34f, nameP)
+                cv.drawText(c.name, x0 + 26f, y + 50f, nameP)
                 val loc = listOf(c.campus, c.room).filter { it.isNotBlank() }.joinToString(" ")
                 if (loc.isNotBlank()) {
-                    val short = if (loc.length > 13) loc.take(13) + "…" else loc
-                    cv.drawText(short, x0 + 22f, y + 66f, subP)
+                    val short = if (loc.length > 11) loc.take(11) + "…" else loc
+                    cv.drawText(short, x0 + 26f, y + 100f, subP)
                 }
                 val time = "${ClassTime.start(c.periodStart)} - ${ClassTime.end(c.periodEnd)}"
-                cv.drawText(time, x0 + 22f, y + 94f, subP)
-                y += 130f
+                cv.drawText(time, x0 + 26f, y + 144f, subP)
+                y += 178f
             }
         }
     }
