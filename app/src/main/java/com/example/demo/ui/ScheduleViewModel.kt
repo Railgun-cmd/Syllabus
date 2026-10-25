@@ -4,15 +4,21 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.demo.data.AgendaItem
+import com.example.demo.data.AgendaStore
 import com.example.demo.data.Course
 import com.example.demo.data.PdfScheduleParser
 import com.example.demo.data.ScheduleMeta
 import com.example.demo.data.ScheduleStore
+import com.example.demo.data.withUniqueAgendaIds
 import com.example.demo.data.withUniqueIds
+import com.example.demo.notify.AgendaScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
@@ -26,12 +32,17 @@ sealed interface ImportState {
 class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = ScheduleStore(app)
+    private val agendaStore = AgendaStore(app)
+    private val agendaMutex = Mutex()
 
     private val _meta = MutableStateFlow<ScheduleMeta?>(null)
     val meta: StateFlow<ScheduleMeta?> = _meta
 
     private val _courses = MutableStateFlow<List<Course>>(emptyList())
     val courses: StateFlow<List<Course>> = _courses
+
+    private val _agenda = MutableStateFlow<List<AgendaItem>>(emptyList())
+    val agenda: StateFlow<List<AgendaItem>> = _agenda
 
     private val _importState = MutableStateFlow<ImportState>(ImportState.Idle)
     val importState: StateFlow<ImportState> = _importState
@@ -47,6 +58,18 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 // 老数据（id 全为 0）规整后写回
                 if (fixed != snap.courses) store.save(snap.meta, fixed)
             }
+            // 日程与课表分开加载，没有课表也能用
+            runCatching { AgendaScheduler.reschedule(getApplication()) }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            agendaMutex.withLock {
+                val loaded = runCatching { agendaStore.load() }.getOrDefault(emptyList())
+                val fixed = loaded.withUniqueAgendaIds()
+                if (fixed != loaded) agendaStore.save(fixed)
+                _agenda.value = fixed
+            }
+            runCatching { AgendaScheduler.reschedule(getApplication()) }
         }
     }
 
@@ -68,6 +91,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 _meta.value = parsed.meta
                 _courses.value = fixed
                 _importState.value = ImportState.Done(fixed.size)
+                runCatching { AgendaScheduler.reschedule(getApplication()) }
             } catch (e: Exception) {
                 _importState.value = ImportState.Error(
                     e.message ?: "解析失败，请确认这是正方教务导出的课表 PDF"
@@ -84,6 +108,8 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             val newMeta = snap.meta.copy(termStartEpochDay = epochDay)
             store.save(newMeta, snap.courses.withUniqueIds())
             _meta.value = newMeta
+            // 开学日期会改变单双周的含义，日程闹钟需要重排
+            runCatching { AgendaScheduler.reschedule(getApplication()) }
         }
     }
 
@@ -112,6 +138,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             }
             val m = _meta.value ?: ScheduleMeta()
             store.save(m, list)
+            _meta.value = m
             _courses.value = list
         }
     }
@@ -133,16 +160,71 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             if (target >= 0) list.removeAt(target)
             val m = _meta.value ?: ScheduleMeta()
             store.save(m, list)
+            _meta.value = m
             _courses.value = list
         }
     }
 
-    /** 清空已导入的课表 */
+    /** 清空已导入的课表（日程是独立的，不删除） */
     fun clearAll() {
         viewModelScope.launch(Dispatchers.IO) {
             store.clear()
             _meta.value = ScheduleMeta(importedAt = System.currentTimeMillis())
             _courses.value = emptyList()
+            runCatching { AgendaScheduler.reschedule(getApplication()) }
+        }
+    }
+
+    // ---------------- 自定义日程 ----------------
+
+    /** 新增或更新一条日程（id 为 0 表示新增） */
+    fun saveAgenda(item: AgendaItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            agendaMutex.withLock {
+                val list = _agenda.value.withUniqueAgendaIds().toMutableList()
+                if (item.id == 0L) {
+                    val nextId = (list.maxOfOrNull { it.id } ?: 0L) + 1L
+                    list.add(item.copy(id = nextId))
+                } else {
+                    val idx = list.indexOfFirst { it.id == item.id }
+                    if (idx >= 0) {
+                        list[idx] = item
+                    } else {
+                        val nextId = (list.maxOfOrNull { it.id } ?: 0L) + 1L
+                        list.add(item.copy(id = nextId))
+                    }
+                }
+                agendaStore.save(list)
+                _agenda.value = list
+            }
+            runCatching { AgendaScheduler.reschedule(getApplication()) }
+        }
+    }
+
+    /** 删除一条日程，并立即取消它的闹钟 */
+    fun deleteAgenda(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            agendaMutex.withLock {
+                val list = _agenda.value.filterNot { it.id == id }
+                agendaStore.save(list)
+                _agenda.value = list
+            }
+            runCatching { AgendaScheduler.cancel(getApplication(), id) }
+            runCatching { AgendaScheduler.reschedule(getApplication()) }
+        }
+    }
+
+    /** 启用 / 暂停一条日程 */
+    fun toggleAgenda(id: Long, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            agendaMutex.withLock {
+                val list = _agenda.value.map {
+                    if (it.id == id) it.copy(enabled = enabled) else it
+                }
+                agendaStore.save(list)
+                _agenda.value = list
+            }
+            runCatching { AgendaScheduler.reschedule(getApplication()) }
         }
     }
 }

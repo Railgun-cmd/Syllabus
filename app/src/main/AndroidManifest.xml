@@ -49,6 +49,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- 日程闹钟：只用显式 PendingIntent 触发，不需要 exported -->
+        <receiver
+            android:name=".notify.AgendaReceiver"
+            android:exported="false" />
+
     </application>
 
 </manifest>

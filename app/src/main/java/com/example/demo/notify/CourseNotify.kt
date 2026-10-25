@@ -11,43 +11,10 @@ import androidx.core.app.NotificationCompat
 import com.example.demo.MainActivity
 import com.example.demo.data.ClassTime
 import com.example.demo.data.Course
+import com.example.demo.data.DateUtil
 import com.example.demo.data.ScheduleMeta
 import com.example.demo.data.ScheduleStore
 import java.util.Calendar
-
-/** 日期小工具（本地时区安全） */
-object DateUtil {
-    fun zoneOff(): Int {
-        val c = Calendar.getInstance()
-        return c.get(Calendar.ZONE_OFFSET) + c.get(Calendar.DST_OFFSET)
-    }
-
-    fun today(): Long {
-        val c = Calendar.getInstance()
-        val off = zoneOff()
-        c.set(Calendar.HOUR_OF_DAY, 0)
-        c.set(Calendar.MINUTE, 0)
-        c.set(Calendar.SECOND, 0)
-        c.set(Calendar.MILLISECOND, 0)
-        return (c.timeInMillis + off) / 86_400_000L
-    }
-
-    fun calOf(epochDay: Long): Calendar {
-        val c = Calendar.getInstance()
-        c.timeInMillis = epochDay * 86_400_000L - zoneOff()
-        return c
-    }
-
-    fun dowOf(epochDay: Long): Int {
-        val d = calOf(epochDay).get(Calendar.DAY_OF_WEEK)
-        return if (d == Calendar.SUNDAY) 7 else d - 1
-    }
-
-    fun weekOf(epochDay: Long, termStart: Long?): Int? {
-        if (termStart == null) return null
-        return (((epochDay - termStart) / 7) + 1).toInt()
-    }
-}
 
 /** 通知栏：今日课程（常驻）+ 上课前 30 分钟提醒 */
 object CourseNotify {
@@ -148,6 +115,9 @@ object ReminderScheduler {
     const val ACTION_REFRESH = "com.whale.schedule.REFRESH"
 
     fun reschedule(ctx: Context) {
+        // 日程的闹钟与课程提醒共用「每天 00:05 续排」这一次刷新
+        runCatching { AgendaScheduler.reschedule(ctx) }
+
         val am = ctx.getSystemService(AlarmManager::class.java) ?: return
         val snap = runCatching { ScheduleStore(ctx).load() }.getOrNull()
         val courses = snap?.courses ?: emptyList()

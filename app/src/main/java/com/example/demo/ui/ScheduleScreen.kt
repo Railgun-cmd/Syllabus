@@ -28,6 +28,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -53,10 +54,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.demo.R
+import com.example.demo.data.AgendaItem
+import com.example.demo.data.AgendaTime
 import com.example.demo.data.ClassTime
 import com.example.demo.data.Course
 import com.example.demo.data.ScheduleMeta
@@ -97,6 +103,7 @@ private val COURSE_COLORS = listOf(
 private fun courseColor(name: String): Color = COURSE_COLORS[abs(name.hashCode()) % COURSE_COLORS.size]
 
 private val DIM_COLOR = Color(0xFF9E9E9E)
+private val AGENDA_COLOR = Color(0xFFD9822B)
 
 private val DAY_SHORT = listOf("一", "二", "三", "四", "五", "六", "日")
 private val DAY_FULL = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -179,6 +186,7 @@ private fun nowMinutesOfDay(): Int {
 fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     val meta by vm.meta.collectAsState()
     val courses by vm.courses.collectAsState()
+    val agenda by vm.agenda.collectAsState()
     val widgetCtx = LocalContext.current
     // 课表变化后刷新桌面小组件
     LaunchedEffect(courses) {
@@ -260,6 +268,9 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     var showClearConfirm by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTermPrompt by remember { mutableStateOf(false) }
+    var showAgenda by remember { mutableStateOf(false) }
+    var agendaEditRequest by remember { mutableStateOf<Long?>(null) }
+    val agendaCount = agenda.count { it.enabled }
 
 
     // 导入成功后若还没设置开学日期，提示去设置（否则算不出「当前第几周」）
@@ -273,17 +284,36 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
         weekStartOf(meta?.termStartEpochDay, selectedWeek)..
         (weekStartOf(meta?.termStartEpochDay, selectedWeek) + 6)
 
+    // 独立的日程页：不依赖课表，也不放进设置里
+    if (showAgenda) {
+        AgendaScreen(
+            items = agenda,
+            termStart = meta?.termStartEpochDay,
+            initialEditId = agendaEditRequest,
+            onSave = vm::saveAgenda,
+            onDelete = vm::deleteAgenda,
+            onToggle = vm::toggleAgenda,
+            onDismiss = {
+                showAgenda = false
+                agendaEditRequest = null
+            },
+        )
+        return
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             if (courses.isEmpty()) {
                 EmptyState(
+                    agendaCount = agendaCount,
                     onImportPdf = { openPdf.launch(arrayOf("application/pdf")) },
                     onAddManual = {
                         editingCourse = null
                         showEditor = true
                     },
+                    onAgenda = { showAgenda = true },
                 )
             } else if (meta == null) {
                 // 等元信息加载完再建 Pager，避免首屏闪一下第 1 周
@@ -319,6 +349,8 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                             editingCourse = null
                             showEditor = true
                         },
+                        agendaCount = agendaCount,
+                        onAgenda = { showAgenda = true },
                         onMore = { showSettings = true },
                     )
 
@@ -334,12 +366,20 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                             WeekDateStrip(weekStart = pageWeekStart, today = today)
                             WeekGrid(
                                 courses = courses,
+                                agenda = agenda,
+                                termStart = meta?.termStartEpochDay,
+                                weekStart = pageWeekStart,
+                                today = today,
                                 selectedWeek = week,
                                 todayDow = todayDow,
                                 todayInSelectedWeek = pageTodayInWeek,
                                 nowMinutes = nowMinutes,
                                 currentWeek = currentWeek,
                                 onCourseClick = { detailCourse = it },
+                                onAgendaClick = { id ->
+                                    agendaEditRequest = id
+                                    showAgenda = true
+                                },
                             )
                         }
                     }
@@ -401,6 +441,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                 showSettings = false
                 openPdf.launch(arrayOf("application/pdf"))
             },
+            onAgenda = { showSettings = false; showAgenda = true },
             onEditDate = { showSettings = false; showDatePicker = true },
             onClear = { showSettings = false; showClearConfirm = true },
             onDismiss = { showSettings = false },
@@ -473,6 +514,8 @@ private fun ScheduleHeader(
     onPrevWeek: () -> Unit,
     onNextWeek: () -> Unit,
     onAdd: () -> Unit,
+    agendaCount: Int,
+    onAgenda: () -> Unit,
     onMore: () -> Unit,
 ) {
     val title = if (todayInSelectedWeek) "第${week}周 ${DAY_FULL[todayDow - 1]}" else "第${week}周"
@@ -500,8 +543,44 @@ private fun ScheduleHeader(
         }
         HeaderButton("◀", enabled = canPrev, onClick = onPrevWeek)
         HeaderButton("▶", enabled = canNext, onClick = onNextWeek)
+        AgendaHeaderButton(count = agendaCount, onClick = onAgenda)
         HeaderButton("+", enabled = true, onClick = onAdd)
         HeaderButton("⋯", enabled = true, onClick = onMore)
+    }
+}
+
+@Composable
+private fun AgendaHeaderButton(count: Int, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_calendar),
+            contentDescription = "日程",
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurface,
+        )
+        if (count > 0) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (count > 9) "9+" else "$count",
+                    color = Color.White,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
     }
 }
 
@@ -573,12 +652,17 @@ private fun WeekDateStrip(weekStart: Long, today: Long) {
 @Composable
 private fun WeekGrid(
     courses: List<Course>,
+    agenda: List<AgendaItem>,
+    termStart: Long?,
+    weekStart: Long,
+    today: Long,
     selectedWeek: Int,
     todayDow: Int,
     todayInSelectedWeek: Boolean,
     nowMinutes: Int,
     currentWeek: Int?,
     onCourseClick: (Course) -> Unit,
+    onAgendaClick: (Long) -> Unit,
 ) {
     val totalHeight = gridHeight()
 
@@ -626,6 +710,10 @@ private fun WeekGrid(
 
             // ---- 7 天 ----
             for (day in 1..7) {
+                val date = weekStart + day - 1
+                val dayAgenda = agenda.filter {
+                    it.enabled && it.dayOfWeek == day && AgendaTime.occursOn(it, date, termStart)
+                }
                 val dayCourses = courses
                     .filter { it.day == day && !it.isOther && it.periodStart >= 1 }
                     // 同一时间格可能有多门课（例如同一门课的不同周次段）：
@@ -643,6 +731,23 @@ private fun WeekGrid(
                                 .fillMaxWidth()
                                 .height(0.5.dp)
                                 .background(MaterialTheme.colorScheme.outlineVariant),
+                        )
+                    }
+                    // 日程块画在课程块下层：同一个格子里有课时，课程优先显示
+                    dayAgenda.forEach { item ->
+                        val s = AgendaTime.startPeriod(item)
+                        val e = AgendaTime.endPeriod(item)
+                        val endMinute = item.minuteOfDay + item.durationMinutes
+                        val past = date < today || (date == today && nowMinutes >= endMinute)
+                        AgendaBlock(
+                            item = item,
+                            tag = if (past) "已过" else null,
+                            dim = past,
+                            modifier = Modifier
+                                .offset(y = offsetOfPeriod(s))
+                                .fillMaxWidth()
+                                .height(heightOfBlock(s, e) - 2.dp),
+                            onClick = { onAgendaClick(item.id) },
                         )
                     }
                     dayCourses.forEach { c ->
@@ -741,12 +846,85 @@ private fun CourseBlock(
     }
 }
 
+// ---------------- 日程块 ----------------
+
+@Composable
+private fun AgendaBlock(
+    item: AgendaItem,
+    tag: String?,
+    dim: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val base = if (dim) DIM_COLOR else AGENDA_COLOR
+    Column(
+        modifier
+            .padding(horizontal = 1.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(base.copy(alpha = if (dim) 0.5f else 0.94f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "日",
+                color = Color.White,
+                fontSize = 7.sp,
+                lineHeight = 9.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .padding(horizontal = 2.dp, vertical = 1.dp),
+            )
+            Spacer(Modifier.width(2.dp))
+            Text(
+                item.timeLabel,
+                color = Color.White.copy(alpha = 0.95f),
+                fontSize = 7.sp,
+                lineHeight = 9.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            item.title,
+            color = Color.White,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (tag != null) {
+            Text(
+                tag,
+                color = Color.White.copy(alpha = 0.9f),
+                fontSize = 8.sp,
+                lineHeight = 10.sp,
+            )
+        } else if (item.note.isNotBlank()) {
+            Text(
+                item.note,
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 8.sp,
+                lineHeight = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 // ---------------- 空状态 ----------------
 
 @Composable
 private fun EmptyState(
+    agendaCount: Int,
     onImportPdf: () -> Unit,
     onAddManual: () -> Unit,
+    onAgenda: () -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
@@ -767,6 +945,10 @@ private fun EmptyState(
         Button(onClick = onImportPdf) { Text("导入课表 PDF") }
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = onAddManual) { Text("手动添加课程") }
+        Spacer(Modifier.height(2.dp))
+        TextButton(onClick = onAgenda) {
+            Text(if (agendaCount > 0) "日程提醒（$agendaCount）" else "日程提醒")
+        }
     }
 }
 
@@ -839,6 +1021,7 @@ private fun CourseDetailDialog(
 private fun SettingsDialog(
     meta: ScheduleMeta?,
     onImportPdf: () -> Unit,
+    onAgenda: () -> Unit,
     onEditDate: () -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
@@ -863,6 +1046,9 @@ private fun SettingsDialog(
                 InfoRow("专业", meta?.major)
                 InfoRow("打印时间", meta?.printTime)
                 InfoRow("版本", if (appVersion.isNullOrEmpty()) "—" else "$appVersion 测试版")
+                TextButton(onClick = onAgenda) {
+                    Text("日程提醒（自定义日程 + 铃声）")
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("开学日期：", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(meta?.termStartEpochDay?.let { formatEpochDay(it) } ?: "未设置")
