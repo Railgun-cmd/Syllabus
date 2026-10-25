@@ -60,7 +60,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.demo.data.ClassTime
 import com.example.demo.data.Course
 import com.example.demo.data.ScheduleMeta
+import com.example.demo.notify.ReminderScheduler
 import com.example.demo.widget.ScheduleWidgetProvider
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
@@ -178,6 +183,20 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     // 课表变化后刷新桌面小组件
     LaunchedEffect(courses) {
         runCatching { ScheduleWidgetProvider.refresh(widgetCtx) }
+        runCatching { ReminderScheduler.reschedule(widgetCtx) }
+    }
+
+    // Android 13+ 需要通知权限才能显示课程提醒
+    val notifyPerm = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val granted = ContextCompat.checkSelfPermission(
+                widgetCtx, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) notifyPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     val importState by vm.importState.collectAsState()
 
