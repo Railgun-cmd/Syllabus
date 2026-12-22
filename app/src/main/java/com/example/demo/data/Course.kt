@@ -35,25 +35,17 @@ data class Course(
 ) {
     /** 该课程在第 week 周是否真的上课（周次范围 + 单双周都要匹配） */
     fun activeInWeek(week: Int): Boolean {
-        if (week !in weekStart..weekEnd) return false
+        if (week < 1 || week !in weekStart..weekEnd) return false
         if (parity.isEmpty()) return true
         val odd = week % 2 == 1
         return if (parity == "单周") odd else !odd
     }
 
-    /** 单双周过滤: filter = 全部/单周/双周 */
-    fun matchesParity(filter: String, week: Int): Boolean {
-        if (parity.isEmpty()) return true
-        val odd = week % 2 == 1
-        return when (filter) {
-            "单周" -> odd && parity == "单周"
-            "双周" -> !odd && parity == "双周"
-            else -> true
-        }
-    }
-
     /** 课程块标题行（类型标记拼回来用于显示） */
     fun displayTitle(): String = if (type.isEmpty()) name else "$name[$type]"
+
+    /** 安全非负配色索引，规避 abs(Int.MIN_VALUE) 溢出 */
+    fun colorHash(): Int = name.hashCode() and 0x7FFFFFFF
 }
 
 /** 导入的课表元信息 */

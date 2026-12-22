@@ -18,6 +18,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.example.demo.MainActivity
 import com.example.demo.R
 import com.example.demo.data.AgendaItem
@@ -27,6 +28,7 @@ import com.example.demo.data.ScheduleStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * 日程闹钟：
@@ -43,7 +45,9 @@ object AgendaScheduler {
     const val ACTION_STOP = "com.example.demo.action.AGENDA_STOP"
 
     private const val NOTIFICATION_BASE = 7100
+    private const val REQUEST_CODE_BASE = 50_000
     private const val MAX_RING_MS = 30_000L
+    private const val NO_NOTIFY_RING_MS = 4_000L
 
     private val handler = Handler(Looper.getMainLooper())
     private var currentRingtone: Ringtone? = null
@@ -58,7 +62,6 @@ object AgendaScheduler {
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "自定义日程到点提醒，使用你选择的铃声"
-            // 通知本身静音，铃声由 AgendaScheduler 精确控制（可选自定义铃声）
             setSound(null, null)
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 500, 250, 500)
@@ -86,8 +89,16 @@ object AgendaScheduler {
         }.onFailure { Log.w(TAG, "open exact alarm settings failed", it) }
     }
 
-    fun notificationId(id: Long): Int =
-        NOTIFICATION_BASE + (id % 100_000L).toInt()
+    /** 安全稳定地把任意正 Long id 映射到唯一通知 ID，兼容旧时间戳 ID */
+    fun notificationId(id: Long): Int {
+        val mixed = (id xor (id ushr 32)).toInt() and 0x0007_FFFF
+        return NOTIFICATION_BASE + mixed
+    }
+
+    private fun fireRequestCode(id: Long): Int {
+        val mixed = (id xor (id ushr 32)).toInt() and 0x0007_FFFF
+        return REQUEST_CODE_BASE + mixed
+    }
 
     /** 重新排全部日程：启用且还有下次 -> 排闹钟；其余取消 */
     fun reschedule(ctx: Context) {
@@ -103,35 +114,25 @@ object AgendaScheduler {
             runCatching { am.cancel(pi) }
 
             if (!item.enabled) {
-                Log.d(TAG, "reschedule cancel id=${item.id} (disabled)")
                 return@forEach
             }
-            val next = AgendaTime.nextOccurrenceMillis(item, termStart, now)
-            if (next == null) {
-                Log.d(TAG, "reschedule id=${item.id} no future occurrence")
-                return@forEach
-            }
+            val next = AgendaTime.nextOccurrenceMillis(item, termStart, now) ?: return@forEach
             scheduleAlarm(am, next, pi)
-            Log.d(
-                TAG,
-                "reschedule id=${item.id} title=${item.title} at=${formatMillis(next)}",
-            )
+            Log.d(TAG, "reschedule id=${item.id} title=${item.title} at=${formatMillis(next)}")
         }
     }
 
     /** 取消某条日程的闹钟（删除时用；reschedule 看不到已删记录） */
     fun cancel(ctx: Context, id: Long) {
         val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-        runCatching { am.cancel(firePendingIntent(ctx, id)) }
+        val pi = firePendingIntent(ctx, id)
+        runCatching { am.cancel(pi) }
         Log.d(TAG, "cancel id=$id")
     }
 
     /** 闹钟到点：通知 + 铃声 + 续排 */
     fun fire(ctx: Context, item: AgendaItem) {
-        if (!item.enabled) {
-            Log.d(TAG, "fire skipped disabled id=${item.id}")
-            return
-        }
+        if (!item.enabled) return
         ensureChannel(ctx)
         val title = item.title.ifBlank { "日程提醒" }
         val time = item.timeLabel
@@ -150,7 +151,7 @@ object AgendaScheduler {
             ctx,
             0,
             Intent(ctx, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -169,19 +170,18 @@ object AgendaScheduler {
             .addAction(android.R.drawable.ic_media_pause, "停止铃声", stopPi)
             .build()
 
-        try {
-            ctx.getSystemService(NotificationManager::class.java)
-                ?.notify(notificationId(item.id), notification)
-            Log.d(TAG, "fire notify id=${item.id} title=$title time=$time")
-        } catch (e: Exception) {
-            Log.e(TAG, "fire notify failed id=${item.id}", e)
+        val canNotify = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+        if (canNotify) {
+            runCatching {
+                ctx.getSystemService(NotificationManager::class.java)
+                    ?.notify(notificationId(item.id), notification)
+            }.onFailure { Log.e(TAG, "fire notify failed id=${item.id}", it) }
         }
 
-        playRingtone(ctx, item.ringtone, MAX_RING_MS)
+        // 若通知权限关闭，没有「停止铃声」按钮，将铃声缩短至 4 秒避免用户无法关停
+        val ringDuration = if (canNotify) MAX_RING_MS else NO_NOTIFY_RING_MS
+        playRingtone(ctx, item.ringtone, ringDuration)
 
-        // 不在这里改 agenda.json：界面持有自己的 StateFlow，
-        // 后台直接改文件会造成「列表开关」与持久化数据不一致。
-        // 仅一次日程响过后没有下一次，scheduleNext 会自动取消闹钟。
         scheduleNext(ctx, item.id)
     }
 
@@ -197,14 +197,12 @@ object AgendaScheduler {
         val termStart = runCatching {
             ScheduleStore(ctx).load()?.meta?.termStartEpochDay
         }.getOrNull()
-        // +2 秒缓冲：避免闹钟在 16:05:00 前几毫秒送达时，又把同一场重排一次
         val next = AgendaTime.nextOccurrenceMillis(
             item,
             termStart,
             System.currentTimeMillis() + 2_000L,
         ) ?: return
         scheduleAlarm(am, next, pi)
-        Log.d(TAG, "reschedule next id=$id at=${formatMillis(next)}")
     }
 
     private fun scheduleAlarm(am: AlarmManager, triggerAt: Long, pi: PendingIntent) {
@@ -220,7 +218,6 @@ object AgendaScheduler {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             }
         }.onFailure { Log.e(TAG, "schedule alarm failed", it) }
-        Log.d(TAG, "alarm set exact=$exact at=${formatMillis(triggerAt)}")
     }
 
     private fun firePendingIntent(ctx: Context, id: Long): PendingIntent {
@@ -230,7 +227,7 @@ object AgendaScheduler {
         }
         return PendingIntent.getBroadcast(
             ctx,
-            (id and 0x7FFFFFFFL).toInt(),
+            fireRequestCode(id),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -252,6 +249,10 @@ object AgendaScheduler {
     /** 编辑页「试听」：只响 5 秒 */
     fun playPreview(ctx: Context, ringtoneUri: String) {
         playRingtone(ctx, ringtoneUri, 5_000L)
+    }
+
+    fun stopPreview() {
+        stopRingtone("preview_dismiss")
     }
 
     private fun playRingtone(ctx: Context, ringtoneUri: String, maxMs: Long) {
@@ -281,12 +282,10 @@ object AgendaScheduler {
                 currentRingtone = ringtone
                 handler.removeCallbacks(stopRunnable)
                 handler.postDelayed(stopRunnable, maxMs)
-                Log.d(TAG, "ringtone start uri=$uri maxMs=$maxMs playing=${ringtone.isPlaying}")
                 return
             }
             runCatching { ringtone.stop() }
         }
-        Log.e(TAG, "ringtone start failed, uri=$ringtoneUri")
     }
 
     fun stopRingtone(reason: String) {
@@ -303,28 +302,38 @@ object AgendaScheduler {
         SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(millis))
 }
 
-/** 日程闹钟接收器：到点响铃 / 停止铃声（显式 PendingIntent，不需要 exported） */
+/** 日程闹钟接收器：到点响铃 / 停止铃声（使用 goAsync 避免主线程磁盘 I/O） */
 class AgendaReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.action) {
-            AgendaScheduler.ACTION_FIRE -> {
-                val id = intent.getLongExtra("id", 0L)
-                val item = AgendaStore(context).load().firstOrNull { it.id == id }
-                if (item == null) {
-                    Log.e("AgendaDebug", "fire item not found id=$id")
-                    return
-                }
-                AgendaScheduler.fire(context, item)
-            }
+        val action = intent.action ?: return
+        val id = intent.getLongExtra("id", 0L)
+        val appCtx = context.applicationContext
+        val pending = goAsync()
+        IO_EXECUTOR.execute {
+            try {
+                when (action) {
+                    AgendaScheduler.ACTION_FIRE -> {
+                        val item = AgendaStore(appCtx).load().firstOrNull { it.id == id }
+                        if (item != null) {
+                            AgendaScheduler.fire(appCtx, item)
+                        }
+                    }
 
-            AgendaScheduler.ACTION_STOP -> {
-                AgendaScheduler.stopRingtone("notification")
-                val id = intent.getLongExtra("id", 0L)
-                if (id > 0L) {
-                    context.getSystemService(NotificationManager::class.java)
-                        ?.cancel(AgendaScheduler.notificationId(id))
+                    AgendaScheduler.ACTION_STOP -> {
+                        AgendaScheduler.stopRingtone("notification")
+                        if (id > 0L) {
+                            appCtx.getSystemService(NotificationManager::class.java)
+                                ?.cancel(AgendaScheduler.notificationId(id))
+                        }
+                    }
                 }
+            } finally {
+                pending.finish()
             }
         }
+    }
+
+    companion object {
+        private val IO_EXECUTOR = Executors.newSingleThreadExecutor()
     }
 }

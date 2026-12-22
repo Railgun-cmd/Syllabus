@@ -75,9 +75,9 @@ fun List<AgendaItem>.withUniqueAgendaIds(): List<AgendaItem> {
  * 与课表完全分开，所以「清空全部课程」不会误删日程；
  * 没有导入课表（没有开学日期）也能独立使用。
  */
-class AgendaStore(context: Context) {
+class AgendaStore(private val file: File) {
 
-    private val file = File(context.filesDir, "agenda.json")
+    constructor(context: Context) : this(File(context.filesDir, "agenda.json"))
 
     @Synchronized
     fun load(): List<AgendaItem> {
@@ -106,7 +106,7 @@ class AgendaStore(context: Context) {
                 put("ringtone", item.ringtone)
             })
         }
-        file.writeText(arr.toString())
+        writeAtomically(file, arr.toString())
     }
 
     /** 兼容 build 34 留下的旧格式（triggerAt + parity） */

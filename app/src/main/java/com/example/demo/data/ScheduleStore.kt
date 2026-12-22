@@ -8,15 +8,16 @@ import java.io.File
 /**
  * 用 JSON 文件持久化课表（替代 Room，避免 KSP 注解处理器依赖）。
  *
- * 数据量很小（几十门课），每次读写整个文件即可，无需数据库。
+ * 全方法 @Synchronized + 临时文件原子替换写入，避免并发读写或崩溃导致文件损坏。
  * 文件位置：应用私有目录 files/schedule.json
  */
-class ScheduleStore(context: Context) {
+class ScheduleStore(private val file: File) {
 
-    private val file = File(context.filesDir, "schedule.json")
+    constructor(context: Context) : this(File(context.filesDir, "schedule.json"))
 
     data class Snapshot(val meta: ScheduleMeta, val courses: List<Course>)
 
+    @Synchronized
     fun load(): Snapshot? {
         if (!file.exists()) return null
         return try {
@@ -66,12 +67,13 @@ class ScheduleStore(context: Context) {
                     )
                 )
             }
-            Snapshot(meta, courses)
-        } catch (e: Exception) {
+            Snapshot(meta, courses.withUniqueIds())
+        } catch (_: Exception) {
             null
         }
     }
 
+    @Synchronized
     fun save(meta: ScheduleMeta, courses: List<Course>) {
         val root = JSONObject()
 
@@ -116,14 +118,10 @@ class ScheduleStore(context: Context) {
         }
         root.put("courses", arr)
 
-        file.writeText(root.toString())
+        writeAtomically(file, root.toString())
     }
 
-    fun updateMeta(meta: ScheduleMeta) {
-        val snap = load() ?: return
-        save(meta, snap.courses)
-    }
-
+    @Synchronized
     fun clear() {
         if (file.exists()) file.delete()
     }
@@ -133,4 +131,16 @@ class ScheduleStore(context: Context) {
 
     private fun optLongOrNull(o: JSONObject, key: String): Long? =
         if (o.has(key) && !o.isNull(key)) o.optLong(key) else null
+}
+
+/** 临时文件原子替换写入，规避写盘中断损坏 JSON */
+internal fun writeAtomically(target: File, content: String) {
+    target.parentFile?.mkdirs()
+    val tmp = File(target.parentFile, "${target.name}.tmp")
+    tmp.writeText(content)
+    if (!tmp.renameTo(target)) {
+        // Windows / 部分文件系统不允许覆盖 rename，先写目标再删临时文件
+        target.writeText(content)
+        tmp.delete()
+    }
 }

@@ -164,7 +164,10 @@ object PdfScheduleParser {
         return null
     }
 
-    /** 一列文字按 y 聚类成块（课程名 9pt、详情 8pt；块间距 > 20 视为新块） */
+    private fun isNameFont(size: Float): Boolean = kotlin.math.abs(size - 9f) <= 0.6f
+    private fun isDetailFont(size: Float): Boolean = kotlin.math.abs(size - 8f) <= 0.6f
+
+    /** 一列文字按 y 聚类成块（课程名 ~9pt、详情 ~8pt；块间距 > 20 视为新块） */
     private fun clusterColumn(runs: List<RawRun>): List<Block> {
         val sorted = runs.sortedByDescending { it.y }
         val blocks = mutableListOf<Block>()
@@ -177,14 +180,14 @@ object PdfScheduleParser {
             } else {
                 val last = blocks.last()
                 val gap = last.lastY - r.y
-                if (r.fontSize == 9f && prevFs == 8f) newBlock = true
+                if (isNameFont(r.fontSize) && isDetailFont(prevFs)) newBlock = true
                 else if (gap > 20f) newBlock = true
             }
             if (newBlock) {
                 blocks.add(Block().also { it.topY = r.y; it.lastY = r.y })
             }
             val b = blocks.last()
-            if (r.fontSize == 9f) b.names.add(r.text) else b.details.add(r.text)
+            if (isNameFont(r.fontSize)) b.names.add(r.text) else b.details.add(r.text)
             b.lastY = r.y
             prevFs = r.fontSize
         }
@@ -192,12 +195,36 @@ object PdfScheduleParser {
     }
 
     private fun match1(pattern: String, text: String): String? =
-        Regex(pattern).find(text)?.groupValues?.getOrNull(1)
+        Regex(pattern).find(text)?.groupValues?.getOrNull(1)?.trim()
 
-    /** 把块的文字抽成 Course 字段 */
-    private fun buildCourse(draft: CourseDraft): Course? {
-        var name = draft.name
-        if (name.isBlank()) return null
+    /**
+     * 从详情文本中提取所有周次段，支持：
+     * - 范围周：`1-16周`、`1-15周(单)`、`2-16周(双)`
+     * - 单周：`5周`
+     * - 多段周：`1-3周,5-8周`、`1-4周(单),6-8周`
+     */
+    internal fun parseWeekSegments(detail: String): List<Triple<Int, Int, String>> {
+        val pattern = Regex("""(\d+)(?:-(\d+))?周(?:\((单|双)\))?""")
+        val out = mutableListOf<Triple<Int, Int, String>>()
+        for (m in pattern.findAll(detail)) {
+            val s = m.groupValues[1].toIntOrNull() ?: continue
+            val e = m.groupValues[2].toIntOrNull() ?: s
+            val parity = when (m.groupValues[3]) {
+                "单" -> "单周"
+                "双" -> "双周"
+                else -> ""
+            }
+            if (s > 0 && e >= s) {
+                out.add(Triple(s, e, parity))
+            }
+        }
+        return out
+    }
+
+    /** 把块的文字抽成 1..N 门 Course（多段周拆分为多条以便精准显示） */
+    internal fun buildCoursesFromText(rawName: String, day: Int, detail: String): List<Course> {
+        var name = rawName
+        if (name.isBlank()) return emptyList()
         var type = ""
         for ((marker, t) in MARKER_TYPE) {
             if (name.contains(marker)) {
@@ -205,54 +232,67 @@ object PdfScheduleParser {
                 name = name.replace(marker, "")
             }
         }
-        val d = draft.detail
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return emptyList()
 
-        val pm = Regex("""\((\d+)-(\d+)节\)""").find(d)
-        val periodStart = pm?.groupValues?.get(1)?.toIntOrNull()
-        val periodEnd = pm?.groupValues?.get(2)?.toIntOrNull()
+        val pm = Regex("""[（(](\d+)(?:-(\d+))?节[)）]""").find(detail)
+        val periodStart = pm?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val periodEnd = pm?.groupValues?.get(2)?.toIntOrNull() ?: periodStart
+        // 过滤无节次的异常碎片，避免产生无法查看也无法删除的幽灵课程
+        if (periodStart <= 0 || periodEnd < periodStart) return emptyList()
 
-        val wm = Regex("""(\d+)-(\d+)周""").find(d)
-        val weekStart = wm?.groupValues?.get(1)?.toIntOrNull()
-        val weekEnd = wm?.groupValues?.get(2)?.toIntOrNull()
-
-        val parityRaw = match1("""周\((单|双)\)""", d)
-        val parity = when (parityRaw) {
-            "单" -> "单周"
-            "双" -> "双周"
-            else -> ""
+        val weekSegments = parseWeekSegments(detail).ifEmpty {
+            listOf(Triple(1, 16, ""))
         }
 
-        val classM = Regex("""教学班:(?:\((\d{4}-\d{4}-\d)\)-)?([^/]+)""").find(d)
+        val classM = Regex("""教学班[:：](?:\((\d{4}-\d{4}-\d)\)-)?([^/]+)""").find(detail)
         val classNo = classM?.let { g ->
             val v = g.groupValues
             if (v[1].isNotEmpty()) "${v[1]}-${v[2]}" else v[2]
-        } ?: ""
+        }?.trim() ?: ""
 
-        return Course(
-            name = name.trim(),
-            type = type,
-            day = draft.day,
-            periodStart = periodStart ?: 0,
-            periodEnd = periodEnd ?: 0,
-            weekStart = weekStart ?: 0,
-            weekEnd = weekEnd ?: 0,
-            parity = parity,
-            campus = match1("""校区:([^/]+)""", d) ?: "",
-            room = match1("""场地:([^/]+)""", d) ?: "",
-            teacher = match1("""教师:([^/]+)""", d) ?: "",
-            classNo = classNo,
-            composition = match1("""教学班组成:([^/]+)""", d) ?: "",
-            nature = match1("""课程性质[^:]*:([^/]+)""", d) ?: "",
-            enrollment = match1("""选课人数:(\d+)""", d)?.toIntOrNull(),
-            // 个人课表独有字段(班级课表没有, 匹配不到就是空串)
-            assessment = match1("""考核方式:([^/]+)""", d) ?: "",
-            note = match1("""选课备注:([^/]+)""", d) ?: "",
-            hourComposition = match1("""课程学时组成:([^/]+)""", d) ?: "",
-            weeklyHours = match1("""周学时:([\d.]+)""", d) ?: "",
-            totalHours = match1("""总学时:([\d.]+)""", d) ?: "",
-            credits = match1("""学分:([\d.]+)""", d) ?: "",
-        )
+        val campus = match1("""校区[:：]([^/]+)""", detail) ?: ""
+        val room = match1("""场地[:：]([^/]+)""", detail) ?: ""
+        val teacher = match1("""教师[:：]([^/]+)""", detail) ?: ""
+        val composition = match1("""教学班组成[:：]([^/]+)""", detail) ?: ""
+        val nature = match1("""课程性质[^:：]*[:：]([^/]+)""", detail) ?: ""
+        val enrollment = match1("""选课人数[:：](\d+)""", detail)?.toIntOrNull()
+        val assessment = match1("""考核方式[:：]([^/]+)""", detail) ?: ""
+        val note = match1("""选课备注[:：]([^/]+)""", detail) ?: ""
+        val hourComposition = match1("""课程学时组成[:：]([^/]+)""", detail) ?: ""
+        val weeklyHours = match1("""周学时[:：]([\d.]+)""", detail) ?: ""
+        val totalHours = match1("""总学时[:：]([\d.]+)""", detail) ?: ""
+        val credits = match1("""学分[:：]([\d.]+)""", detail) ?: ""
+
+        return weekSegments.map { (ws, we, parity) ->
+            Course(
+                name = cleanName,
+                type = type,
+                day = day,
+                periodStart = periodStart,
+                periodEnd = periodEnd,
+                weekStart = ws,
+                weekEnd = we,
+                parity = parity,
+                campus = campus,
+                room = room,
+                teacher = teacher,
+                classNo = classNo,
+                composition = composition,
+                nature = nature,
+                enrollment = enrollment,
+                assessment = assessment,
+                note = note,
+                hourComposition = hourComposition,
+                weeklyHours = weeklyHours,
+                totalHours = totalHours,
+                credits = credits,
+            )
+        }
     }
+
+    private fun buildCourses(draft: CourseDraft): List<Course> =
+        buildCoursesFromText(draft.name, draft.day, draft.detail)
 
     private fun parsePages(pagesRuns: List<List<RawRun>>): ParsedResult {
         val openBlocks = arrayOfNulls<CourseDraft>(9)  // 每列上一页被截断的块
@@ -274,28 +314,29 @@ object PdfScheduleParser {
                 cols[ci].add(r)
 
                 // 表头与杂项信息
-                if (r.text.contains("学年") && r.text.contains("学期") && r.fontSize == 8f) {
-                    semester = r.text.trim()
+                val trimmed = r.text.trim()
+                if (trimmed.contains("学年") && trimmed.contains("学期") && isDetailFont(r.fontSize)) {
+                    semester = trimmed
                 }
-                if (r.text.trim().endsWith("课表") && r.fontSize == 24f) {
-                    className = r.text.trim().dropLast(2)
+                if (trimmed.endsWith("课表") && r.fontSize >= 18f) {
+                    className = trimmed.dropLast(2)
                 }
-                if (r.text.trim().startsWith("专业") && r.fontSize == 8f) {
-                    major = r.text.trim().substringAfter("：")
+                if (trimmed.startsWith("专业") && isDetailFont(r.fontSize)) {
+                    major = trimmed.substringAfter("：", trimmed.substringAfter(":")).trim()
                 }
-                if (r.text.trim().startsWith("学号") && r.fontSize == 8f) {
-                    studentId = r.text.trim().substringAfter("：").trim()
+                if (trimmed.startsWith("学号") && isDetailFont(r.fontSize)) {
+                    studentId = trimmed.substringAfter("：", trimmed.substringAfter(":")).trim()
                 }
-                if (r.text.contains("打印时间")) {
-                    printTime = r.text.trim().substringAfter(":")
+                if (trimmed.contains("打印时间")) {
+                    printTime = trimmed.substringAfter("：", trimmed.substringAfter(":")).trim()
                 }
-                if (r.text.trim().startsWith("其他课程")) {
-                    othersRaw.add(r.text.trim())
+                if (trimmed.startsWith("其他课程")) {
+                    othersRaw.add(trimmed)
                 }
             }
 
             for (dayIdx in 2..8) {
-                val dayRuns = cols[dayIdx].filter { it.fontSize == 8f || it.fontSize == 9f }
+                val dayRuns = cols[dayIdx].filter { isDetailFont(it.fontSize) || isNameFont(it.fontSize) }
                 val blocks = clusterColumn(dayRuns)
                 val day = dayIdx - 1
 
@@ -346,7 +387,7 @@ object PdfScheduleParser {
             }
         }
 
-        val courses = drafts.mapNotNull { buildCourse(it) } + others
+        val courses = drafts.flatMap { buildCourses(it) } + others
         val meta = ScheduleMeta(
             semester = semester,
             className = className,

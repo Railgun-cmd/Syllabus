@@ -1,53 +1,57 @@
 package com.example.demo.ui
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,15 +64,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,263 +80,293 @@ import com.example.demo.data.AgendaTime
 import com.example.demo.data.DateUtil
 import com.example.demo.notify.AgendaScheduler
 import kotlinx.coroutines.delay
-import java.util.Calendar
 import java.util.Locale
 
-private val WEEKDAY_NAMES = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+private val AGENDA_DAYS = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 private val DURATION_OPTIONS = listOf(30, 60, 90, 120)
+private val QUICK_TIMES = listOf(8 * 60 to "08:00", 12 * 60 to "12:00", 18 * 60 to "18:00", 20 * 60 to "20:00")
 
-/**
- * 独立的日程页：
- * - 顶部栏「日程」图标 / 空课表页按钮进入；
- * - 列表内可编辑、暂停、删除；
- * - 新建/编辑弹窗支持任意日期、任意分钟、单双周和铃声；
- * - 不依赖已导入的课表，没有开学日期也能用。
- */
+/** 独立日程管理页（现代学院纸感风格 + BottomSheet 编辑器） */
 @Composable
 fun AgendaScreen(
     items: List<AgendaItem>,
     termStart: Long?,
-    initialEditId: Long? = null,
+    initialEditId: Long?,
     onSave: (AgendaItem) -> Unit,
     onDelete: (Long) -> Unit,
     onToggle: (Long, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val ctx = LocalContext.current
     BackHandler(onBack = onDismiss)
 
-    var showEditor by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<AgendaItem?>(null) }
-    var deleteTarget by remember { mutableStateOf<AgendaItem?>(null) }
-    var initialHandled by remember(initialEditId) { mutableStateOf(false) }
-
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30_000L)
-            now = System.currentTimeMillis()
-        }
-    }
-
-    // 从课表里的日程块点进来：直接打开对应日程的编辑框
-    LaunchedEffect(initialEditId, items) {
-        if (!initialHandled && initialEditId != null) {
-            items.firstOrNull { it.id == initialEditId }?.let { item ->
-                editing = item
-                showEditor = true
-                initialHandled = true
-            }
-        }
-    }
+    val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var notificationsEnabled by remember {
         mutableStateOf(NotificationManagerCompat.from(ctx).areNotificationsEnabled())
     }
-    var exactEnabled by remember { mutableStateOf(AgendaScheduler.canScheduleExact(ctx)) }
-    val lifecycleOwner = LocalLifecycleOwner.current
+    var canExactAlarm by remember {
+        mutableStateOf(AgendaScheduler.canScheduleExact(ctx))
+    }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsEnabled = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
-                exactEnabled = AgendaScheduler.canScheduleExact(ctx)
+                canExactAlarm = AgendaScheduler.canScheduleExact(ctx)
+                nowMillis = System.currentTimeMillis()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val enabledCount = items.count { it.enabled }
-    val sorted = remember(items, termStart, now) {
+    var editingItem by remember { mutableStateOf<AgendaItem?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<AgendaItem?>(null) }
+
+    LaunchedEffect(initialEditId, items) {
+        if (initialEditId != null) {
+            items.firstOrNull { it.id == initialEditId }?.let { found ->
+                editingItem = found
+                showEditor = true
+            }
+        }
+    }
+
+    val sortedItems = remember(items, termStart, nowMillis) {
         items.sortedWith(
-            compareBy<AgendaItem>(
-                { !it.enabled },
-                { AgendaTime.nextOccurrenceMillis(it, termStart, now) ?: Long.MAX_VALUE },
-                { it.minuteOfDay },
-                { it.title },
-            )
+            compareByDescending<AgendaItem> {
+                it.enabled && AgendaTime.nextOccurrenceMillis(it, termStart, nowMillis) != null
+            }.thenBy {
+                AgendaTime.nextOccurrenceMillis(it, termStart, nowMillis) ?: Long.MAX_VALUE
+            }.thenBy { it.minuteOfDay }
+                .thenBy { it.title }
         )
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        AgendaTopBar(
-            enabledCount = enabledCount,
-            totalCount = items.size,
-            onBack = onDismiss,
-            onAdd = {
-                editing = null
-                showEditor = true
-            },
-        )
+    val activeCount = remember(items, termStart, nowMillis) {
+        items.count { it.enabled && AgendaTime.nextOccurrenceMillis(it, termStart, nowMillis) != null }
+    }
 
-        if (!notificationsEnabled || !exactEnabled) {
-            PermissionBanner(
-                notificationsEnabled = notificationsEnabled,
-                exactEnabled = exactEnabled,
-                onOpenNotificationSettings = { openNotificationSettings(ctx) },
-                onRequestExactAlarm = { AgendaScheduler.requestExactAlarmPermission(ctx) },
-            )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-        if (items.isEmpty()) {
-            EmptyAgendaState(
-                onAdd = {
-                    editing = null
-                    showEditor = true
-                },
-            )
-        } else {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
+    Scaffold(
+        containerColor = cs.background,
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize(),
+        ) {
+            // 顶部栏
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(cs.surface)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                item {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(cs.surfaceContainerLow)
+                        .border(0.8.dp, cs.outlineVariant, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("‹", fontSize = 22.sp, color = cs.onSurface)
+                }
+
+                Spacer(Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "全部日程 · 点击卡片编辑",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                        text = "我的日程",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = cs.onSurface,
+                    )
+                    Text(
+                        text = "$activeCount 条进行中 · 共 ${items.size} 条",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant,
                     )
                 }
-                items(sorted, key = { it.id }) { item ->
-                    AgendaCard(
-                        item = item,
-                        termStart = termStart,
-                        now = now,
-                        onEdit = {
-                            editing = item
-                            showEditor = true
-                        },
-                        onToggle = { enabled -> onToggle(item.id, enabled) },
-                        onDelete = { deleteTarget = item },
-                    )
+
+                Button(
+                    onClick = {
+                        editingItem = null
+                        showEditor = true
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text("+ 新建", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            }
+
+            HorizontalDivider(color = cs.outlineVariant, thickness = 0.8.dp)
+
+            // 权限提示条
+            if (!notificationsEnabled || !canExactAlarm) {
+                PermissionWarningBanner(
+                    notificationsEnabled = notificationsEnabled,
+                    canExactAlarm = canExactAlarm,
+                    onOpenNotifySettings = {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { ctx.startActivity(intent) }
+                    },
+                    onRequestExactAlarm = { AgendaScheduler.requestExactAlarmPermission(ctx) },
+                )
+            }
+
+            if (sortedItems.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "还没有自定义日程",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onSurface,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "支持任意分钟提醒、单双周重复与自定义铃声，并会同步显示在课表与桌面小组件中。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        FilledTonalButton(
+                            onClick = {
+                                editingItem = null
+                                showEditor = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text("创建第一条日程", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(sortedItems, key = { it.id }) { item ->
+                        AgendaListCard(
+                            item = item,
+                            termStart = termStart,
+                            nowMillis = nowMillis,
+                            onClick = {
+                                editingItem = item
+                                showEditor = true
+                            },
+                            onToggle = { enabled -> onToggle(item.id, enabled) },
+                            onDelete = { confirmDelete = item },
+                        )
+                    }
                 }
             }
         }
     }
 
     if (showEditor) {
-        AgendaEditorDialog(
-            initial = editing,
+        AgendaEditorSheet(
+            initial = editingItem,
             termStart = termStart,
+            onSave = { saved ->
+                onSave(saved)
+                showEditor = false
+                editingItem = null
+            },
             onDismiss = {
                 showEditor = false
-                editing = null
-            },
-            onSave = { item ->
-                onSave(item)
-                showEditor = false
-                editing = null
+                editingItem = null
             },
         )
     }
 
-    deleteTarget?.let { item ->
+    confirmDelete?.let { item ->
         AlertDialog(
-            onDismissRequest = { deleteTarget = null },
+            onDismissRequest = { confirmDelete = null },
             title = { Text("删除日程") },
-            text = { Text("确定删除「${item.title}」吗？删除后不会再提醒。") },
+            text = { Text("确定要删除「${item.title}」并取消其闹钟吗？") },
             confirmButton = {
-                TextButton(onClick = {
-                    onDelete(item.id)
-                    deleteTarget = null
-                }) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
+                TextButton(
+                    onClick = {
+                        onDelete(item.id)
+                        confirmDelete = null
+                    }
+                ) {
+                    Text("删除", color = cs.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+                TextButton(onClick = { confirmDelete = null }) { Text("取消") }
             },
         )
     }
 }
 
 @Composable
-private fun AgendaTopBar(
-    enabledCount: Int,
-    totalCount: Int,
-    onBack: () -> Unit,
-    onAdd: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(
-            onClick = onBack,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            Text("←", fontSize = 22.sp)
-        }
-        Column(Modifier.weight(1f)) {
-            Text("我的日程", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(
-                "$enabledCount 条启用 · $totalCount 条日程",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Button(
-            onClick = onAdd,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-        ) {
-            Text("＋ 新建", fontSize = 13.sp)
-        }
-    }
-}
-
-@Composable
-private fun PermissionBanner(
+private fun PermissionWarningBanner(
     notificationsEnabled: Boolean,
-    exactEnabled: Boolean,
-    onOpenNotificationSettings: () -> Unit,
+    canExactAlarm: Boolean,
+    onOpenNotifySettings: () -> Unit,
     onRequestExactAlarm: () -> Unit,
 ) {
-    Card(
-        Modifier
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        color = cs.errorContainer,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-        ),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
-                "让提醒准时响起",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onErrorContainer,
+                text = "为确保准点响铃，请开启以下系统权限",
+                style = MaterialTheme.typography.titleMedium,
+                color = cs.onErrorContainer,
             )
-            if (!notificationsEnabled) {
-                Text(
-                    "· 通知权限未开启，到点不会弹出提醒",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-            if (!exactEnabled) {
-                Text(
-                    "· 精确闹钟未开启，提醒可能延迟几分钟",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!notificationsEnabled) {
-                    TextButton(onClick = onOpenNotificationSettings) { Text("开启通知") }
+                    FilledTonalButton(
+                        onClick = onOpenNotifySettings,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("开启通知权限", fontSize = 12.sp)
+                    }
                 }
-                if (!exactEnabled) {
-                    TextButton(onClick = onRequestExactAlarm) { Text("允许精确提醒") }
+                if (!canExactAlarm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    FilledTonalButton(
+                        onClick = onRequestExactAlarm,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("开启精确闹钟", fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -346,560 +374,532 @@ private fun PermissionBanner(
 }
 
 @Composable
-private fun EmptyAgendaState(onAdd: () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text("🗓", fontSize = 52.sp)
-        Spacer(Modifier.height(10.dp))
-        Text("还没有日程", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "自定义提醒时间、单双周和铃声\n到点会像闹钟一样提醒你",
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(18.dp))
-        Button(onClick = onAdd) { Text("新建第一条日程") }
-    }
-}
-
-@Composable
-private fun AgendaCard(
+private fun AgendaListCard(
     item: AgendaItem,
     termStart: Long?,
-    now: Long,
-    onEdit: () -> Unit,
+    nowMillis: Long,
+    onClick: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
-    val next = remember(item, termStart, now) {
-        AgendaTime.nextOccurrenceMillis(item, termStart, now)
+    val cs = MaterialTheme.colorScheme
+    val nextMillis = remember(item, termStart, nowMillis) {
+        AgendaTime.nextOccurrenceMillis(item, termStart, nowMillis)
     }
-    val nextDay = next?.let { DateUtil.epochDayOf(it) } ?: item.startEpochDay
-    val active = item.enabled
-    val container = if (active) {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-    }
-    val textColor = if (active) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+    val nextDay = remember(nextMillis) { nextMillis?.let(DateUtil::epochDayOf) }
+    val displayDay = nextDay ?: item.startEpochDay
+    val isActive = item.enabled && nextMillis != null
+
+    val endM = item.endMinuteOfDay
+    val endLabel = String.format(Locale.CHINA, "%02d:%02d", (endM / 60).coerceAtMost(23), endM % 60)
+    val repeatDetail = when (item.repeat) {
+        AgendaRepeat.ONCE -> "仅一次"
+        AgendaRepeat.WEEKLY -> "每周${AGENDA_DAYS[item.dayOfWeek - 1]}"
+        AgendaRepeat.ODD -> "单周${AGENDA_DAYS[item.dayOfWeek - 1]}"
+        AgendaRepeat.EVEN -> "双周${AGENDA_DAYS[item.dayOfWeek - 1]}"
     }
 
-    Card(
-        Modifier
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = cs.surfaceContainerLow,
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 5.dp)
-            .clickable(onClick = onEdit),
-        colors = CardDefaults.cardColors(containerColor = container),
+            .border(0.8.dp, cs.outlineVariant, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
     ) {
         Row(
-            Modifier.padding(12.dp),
-            verticalAlignment = Alignment.Top,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            DateBadge(epochDay = nextDay, active = active)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
+            // 左侧日历胶囊块
+            Column(
+                modifier = Modifier
+                    .width(54.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isActive) cs.secondaryContainer else cs.surfaceContainer)
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
-                    item.title,
-                    fontSize = 15.sp,
+                    text = "${DateUtil.monthOf(displayDay)}月",
+                    fontSize = 10.sp,
+                    color = if (isActive) cs.secondary else cs.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "${DateUtil.dayOfMonthOf(displayDay)}",
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = textColor,
+                    color = if (isActive) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                )
+                Text(
+                    text = AGENDA_DAYS[DateUtil.dowOf(displayDay) - 1],
+                    fontSize = 10.sp,
+                    color = if (isActive) cs.secondary else cs.onSurfaceVariant,
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (isActive) cs.onSurface else cs.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
                 Text(
-                    "${formatTime(item.minuteOfDay)}-${formatTime(item.endMinuteOfDay)} · " +
-                        repeatLabel(item, termStart),
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "${item.timeLabel}–$endLabel · $repeatDetail",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(3.dp))
+                val statusText = when {
+                    !item.enabled -> "已暂停"
+                    nextDay != null -> "下次 ${DateUtil.formatMd(nextDay)} ${item.timeLabel}"
+                    else -> "已结束"
+                }
                 Text(
-                    when {
-                        !active && item.repeat == AgendaRepeat.ONCE -> "已提醒"
-                        !active -> "已暂停"
-                        next == null -> "已结束"
-                        else -> "下次 ${formatDate(DateUtil.epochDayOf(next))} ${item.timeLabel}"
-                    },
-                    fontSize = 11.sp,
-                    color = if (active) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = statusText,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
+                    color = if (isActive) cs.primary else cs.onSurfaceVariant,
                 )
                 if (item.note.isNotBlank()) {
-                    Spacer(Modifier.height(3.dp))
                     Text(
-                        item.note,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = item.note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        if (item.ringtone.isBlank()) "默认铃声" else "自定义铃声",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (item.ringtone.isBlank()) "默认铃声" else "自定义铃声",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.8f),
                     )
-                    Spacer(Modifier.weight(1f))
-                    TextButton(
-                        onClick = onDelete,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text("删除", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                    }
+                    Text(
+                        text = "删除",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.error,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onDelete)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
             }
+
             Switch(
                 checked = item.enabled,
                 onCheckedChange = onToggle,
-                modifier = Modifier
-                    .padding(start = 4.dp, top = 2.dp)
-                    .semantics {
-                        contentDescription = if (item.enabled) "暂停${item.title}" else "启用${item.title}"
-                    },
             )
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun DateBadge(epochDay: Long, active: Boolean) {
-    val cal = remember(epochDay) { DateUtil.calOf(epochDay) }
-    val background = if (active) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
-    val foreground = if (active) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Column(
-        Modifier
-            .width(52.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(background)
-            .padding(vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("${cal.get(Calendar.MONTH) + 1}月", fontSize = 9.sp, color = foreground)
-        Text(
-            "${cal.get(Calendar.DAY_OF_MONTH)}",
-            fontSize = 20.sp,
-            lineHeight = 22.sp,
-            fontWeight = FontWeight.Bold,
-            color = foreground,
-        )
-        Text(WEEKDAY_NAMES[DateUtil.dowOf(epochDay) - 1], fontSize = 9.sp, color = foreground)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AgendaEditorDialog(
+private fun AgendaEditorSheet(
     initial: AgendaItem?,
     termStart: Long?,
-    onDismiss: () -> Unit,
     onSave: (AgendaItem) -> Unit,
+    onDismiss: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
-    var title by remember { mutableStateOf(initial?.title ?: "") }
-    var note by remember { mutableStateOf(initial?.note ?: "") }
-    var dateEpochDay by remember { mutableLongStateOf(initial?.startEpochDay ?: DateUtil.today()) }
-    var minuteOfDay by remember { mutableIntStateOf(initial?.minuteOfDay ?: 8 * 60) }
-    var duration by remember { mutableIntStateOf(initial?.durationMinutes ?: 60) }
-    var repeat by remember { mutableStateOf(initial?.repeat ?: AgendaRepeat.ONCE) }
-    var ringtone by remember { mutableStateOf(initial?.ringtone ?: "") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    // 退出编辑器时自动停止试听，防止音频泄漏
+    DisposableEffect(Unit) {
+        onDispose { AgendaScheduler.stopPreview() }
+    }
+
+    var title by remember(initial) { mutableStateOf(initial?.title ?: "") }
+    var note by remember(initial) { mutableStateOf(initial?.note ?: "") }
+    var startEpochDay by remember(initial) { mutableLongStateOf(initial?.startEpochDay ?: DateUtil.today()) }
+    var minuteOfDay by remember(initial) {
+        mutableIntStateOf(
+            initial?.minuteOfDay ?: ((DateUtil.nowMinutesOfDay() + 10) % AgendaTime.MINUTES_PER_DAY)
+        )
+    }
+    var durationMinutes by remember(initial) { mutableIntStateOf(initial?.durationMinutes ?: 60) }
+    var repeat by remember(initial) { mutableStateOf(initial?.repeat ?: AgendaRepeat.ONCE) }
+    var ringtone by remember(initial) { mutableStateOf(initial?.ringtone ?: "") }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    val ringtonePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            @Suppress("DEPRECATION")
-            val uri = result.data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
-            ringtone = uri?.toString() ?: ""
+    // 实时时钟 key，避免弹窗停留超时后误存已过期的仅一次日程
+    var liveNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(10_000L)
+            liveNow = System.currentTimeMillis()
         }
     }
 
-    val ringtoneTitle = remember(ringtone) {
+    val ringtonePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            @Suppress("DEPRECATION")
+            val picked: Uri? = res.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            ringtone = picked?.toString() ?: ""
+        }
+    }
+
+    val ringtoneName = remember(ringtone) {
         if (ringtone.isBlank()) {
-            "默认闹钟铃声"
+            "系统默认闹钟铃声"
         } else {
             runCatching {
                 RingtoneManager.getRingtone(ctx, Uri.parse(ringtone))?.getTitle(ctx)
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "自定义铃声"
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "已选自定义铃声"
         }
     }
 
     val candidate = AgendaItem(
         id = initial?.id ?: 0L,
-        title = title.ifBlank { "新日程" },
+        title = title,
         note = note,
-        startEpochDay = dateEpochDay,
+        startEpochDay = startEpochDay,
         minuteOfDay = minuteOfDay,
-        durationMinutes = duration,
+        durationMinutes = durationMinutes,
         repeat = repeat,
+        enabled = true,
         ringtone = ringtone,
     )
-    val normalized = remember(candidate, termStart) {
-        AgendaTime.normalizeForSave(candidate, termStart, System.currentTimeMillis())
-    }
-    val error = when {
-        title.isBlank() -> "请填写日程标题"
-        normalized == null && repeat == AgendaRepeat.ONCE -> "提醒时间已过，请选择未来时间"
-        normalized == null -> "没有可用的未来提醒时间"
-        else -> null
+    val previewNormalized = remember(candidate, termStart, liveNow) {
+        AgendaTime.normalizeForSave(candidate, termStart, liveNow)
     }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
+        sheetState = sheetState,
+        containerColor = cs.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text(
-                if (initial == null) "新建日程" else "编辑日程",
-                fontWeight = FontWeight.Bold,
+                text = if (initial == null) "新建日程" else "编辑日程",
+                style = MaterialTheme.typography.titleLarge,
+                color = cs.onSurface,
             )
-        },
-        confirmButton = {
-            TextButton(
-                enabled = title.isNotBlank() && normalized != null,
-                onClick = {
-                    normalized?.let {
-                        onSave(
-                            it.copy(
-                                title = title.trim(),
-                                note = note.trim(),
-                                ringtone = ringtone,
-                                enabled = initial?.enabled ?: true,
-                            )
-                        )
-                    }
-                },
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        text = {
-            Column(
-                Modifier
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it; errorMsg = null },
+                label = { Text("日程标题 *") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                label = { Text("备注（选填）") },
+                maxLines = 2,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            // 日期与精确时间
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("日程标题（必填）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("备注（可选）") },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    onClick = { showDatePicker = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.surface,
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .border(0.8.dp, cs.outline, RoundedCornerShape(12.dp)),
                 ) {
-                    OutlinedButton(
-                        onClick = { showDatePicker = true },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    ) {
-                        Text(formatDate(dateEpochDay), fontSize = 12.sp, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = { showTimePicker = true },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(formatTime(minuteOfDay), fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Text(
-                    "时间可精确到任意分钟，不必落在某一节课上",
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Text("重复", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        AgendaRepeat.ONCE to "仅一次",
-                        AgendaRepeat.WEEKLY to "每周",
-                        AgendaRepeat.ODD to "单周",
-                        AgendaRepeat.EVEN to "双周",
-                    ).forEach { (value, label) ->
-                        FilterChip(
-                            selected = repeat == value,
-                            onClick = { repeat = value },
-                            label = { Text(label, fontSize = 12.sp) },
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text("日期", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        Spacer(Modifier.height(2.dp))
+                        val dow = AGENDA_DAYS[DateUtil.dowOf(startEpochDay) - 1]
+                        Text(
+                            text = "${DateUtil.formatMd(startEpochDay)} $dow",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
-
-                Text("显示时长", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DURATION_OPTIONS.forEach { minutes ->
-                        FilterChip(
-                            selected = duration == minutes,
-                            onClick = { duration = minutes },
-                            label = { Text(AgendaTime.durationLabel(minutes), fontSize = 12.sp) },
+                Surface(
+                    onClick = { showTimePicker = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.surface,
+                    modifier = Modifier
+                        .weight(1f)
+                        .border(0.8.dp, cs.outline, RoundedCornerShape(12.dp)),
+                ) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text("提醒时间", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = String.format(Locale.CHINA, "%02d:%02d", minuteOfDay / 60, minuteOfDay % 60),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary,
                         )
                     }
                 }
+            }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "铃声",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(
-                        onClick = {
-                            val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                                putExtra(
-                                    RingtoneManager.EXTRA_RINGTONE_TYPE,
-                                    RingtoneManager.TYPE_ALARM,
-                                )
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "选择日程铃声")
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-                                putExtra(
-                                    RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI,
-                                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
-                                )
-                                if (ringtone.isNotBlank()) {
-                                    putExtra(
-                                        RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
-                                        Uri.parse(ringtone),
-                                    )
-                                }
-                            }
-                            try {
-                                ringtonePicker.launch(intent)
-                            } catch (e: Exception) {
-                                Toast.makeText(ctx, "系统铃声选择器不可用：${e.message}", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                    ) {
-                        Text(ringtoneTitle, fontSize = 12.sp, maxLines = 1)
-                    }
-                    TextButton(
-                        onClick = { AgendaScheduler.playPreview(ctx, ringtone) },
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                    ) {
-                        Text("试听", fontSize = 12.sp)
-                    }
-                }
-
-                if (error != null) {
-                    Text(
-                        error,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else if (normalized != null) {
-                    val firstDay = normalized.startEpochDay
-                    val weekHint = AgendaTime.weekHint(firstDay, termStart)
-                    val shifted = firstDay != dateEpochDay
-                    val repeatText = when (normalized.repeat) {
-                        AgendaRepeat.ONCE -> "仅提醒这一次"
-                        AgendaRepeat.WEEKLY ->
-                            "之后每周${WEEKDAY_NAMES[normalized.dayOfWeek - 1]}同一时间"
-                        AgendaRepeat.ODD ->
-                            "之后单周${WEEKDAY_NAMES[normalized.dayOfWeek - 1]}同一时间"
-                        AgendaRepeat.EVEN ->
-                            "之后双周${WEEKDAY_NAMES[normalized.dayOfWeek - 1]}同一时间"
-                    }
-                    Text(
-                        buildString {
-                            append("首次提醒：")
-                            append(formatDateFull(firstDay))
-                            append(" ")
-                            append(formatTime(normalized.minuteOfDay))
-                            append(" · ")
-                            append(repeatText)
-                            if (weekHint != null) {
-                                append("（")
-                                append(weekHint)
-                                append("）")
-                            }
-                            if (shifted && normalized.repeat.isRepeating) {
-                                append("\n所选时间已过或不匹配，已顺延到下一次")
-                            } else if (normalized.repeat != AgendaRepeat.ONCE && termStart == null) {
-                                append("\n未设置开学日期，单双周按起始周计算")
-                            }
-                        },
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = MaterialTheme.colorScheme.primary,
+            // 重复方式（FlowRow 防窄屏裁切）
+            Text("重复周期", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                AgendaRepeat.entries.forEach { mode ->
+                    FilterChip(
+                        selected = repeat == mode,
+                        onClick = { repeat = mode; errorMsg = null },
+                        label = { Text(mode.label, fontSize = 12.sp) },
                     )
                 }
             }
-        },
-    )
+
+            // 课表显示时长
+            Text("课表显示时长", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                DURATION_OPTIONS.forEach { mins ->
+                    FilterChip(
+                        selected = durationMinutes == mins,
+                        onClick = { durationMinutes = mins },
+                        label = { Text(AgendaTime.durationLabel(mins), fontSize = 12.sp) },
+                    )
+                }
+            }
+
+            // 铃声选择 + 试听
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = cs.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "选择提醒铃声")
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                    if (ringtone.isNotBlank()) {
+                                        putExtra(
+                                            RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                                            Uri.parse(ringtone),
+                                        )
+                                    }
+                                }
+                                ringtonePicker.launch(intent)
+                            },
+                    ) {
+                        Text("提醒铃声", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                        Text(
+                            text = ringtoneName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(onClick = { AgendaScheduler.playPreview(ctx, ringtone) }) {
+                        Text("试听")
+                    }
+                }
+            }
+
+            // 首次提醒时间实时预览
+            val previewText = if (previewNormalized != null) {
+                val wkHint = AgendaTime.weekHint(previewNormalized.startEpochDay, termStart)
+                val suffix = if (wkHint != null) " · $wkHint" else ""
+                "下次响铃：${DateUtil.formatMd(previewNormalized.startEpochDay)} ${AGENDA_DAYS[previewNormalized.dayOfWeek - 1]} ${previewNormalized.timeLabel}$suffix"
+            } else if (title.isBlank()) {
+                "填写标题后自动计算首次提醒时间"
+            } else {
+                "所选时间已过期，请调整日期或时间"
+            }
+            Text(
+                text = previewText,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (previewNormalized != null) cs.primary else cs.error,
+            )
+
+            errorMsg?.let {
+                Text(it, color = cs.error, style = MaterialTheme.typography.bodyMedium)
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("取消")
+                }
+                Button(
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        val normalized = AgendaTime.normalizeForSave(candidate, termStart, now)
+                        if (title.trim().isEmpty()) {
+                            errorMsg = "请输入日程标题"
+                            return@Button
+                        }
+                        if (normalized == null) {
+                            errorMsg = "提醒时间已过，请选择未来的日期或时间"
+                            return@Button
+                        }
+                        AgendaScheduler.stopPreview()
+                        // 保存即启用，避免编辑暂停日程后无声保存却不响铃的困惑
+                        onSave(normalized.copy(enabled = true))
+                    },
+                    modifier = Modifier.weight(1.4f).height(46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(
+                        text = if (initial != null && !initial.enabled) "保存并启用" else "保存日程",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
 
     if (showDatePicker) {
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = dateEpochDay * 86_400_000L,
-        )
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = startEpochDay * 86_400_000L)
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let {
-                        // DatePicker 返回 UTC 0 点，除以一天正好是 epochDay；不要再 +1
-                        dateEpochDay = it / 86_400_000L
+                TextButton(
+                    onClick = {
+                        pickerState.selectedDateMillis?.let { ms ->
+                            startEpochDay = Math.floorDiv(ms, 86_400_000L)
+                        }
+                        showDatePicker = false
                     }
-                    showDatePicker = false
-                }) { Text("确定") }
+                ) { Text("确定") }
             },
             dismissButton = {
                 TextButton(onClick = { showDatePicker = false }) { Text("取消") }
             },
         ) {
-            DatePicker(state = state, showModeToggle = false)
+            DatePicker(state = pickerState)
         }
     }
 
     if (showTimePicker) {
         AgendaTimePickerDialog(
             initialMinuteOfDay = minuteOfDay,
-            onDismiss = { showTimePicker = false },
-            onConfirm = {
-                minuteOfDay = it
+            onConfirm = { m ->
+                minuteOfDay = m
                 showTimePicker = false
             },
+            onDismiss = { showTimePicker = false },
         )
     }
 }
 
-/**
- * 自己做的时分输入框：
- * - 支持 00:00 - 23:59 任意分钟（自由时间）；
- * - 点击输入框自动全选，直接输入即可覆盖；
- * - 提供几个常用时间，少点几次。
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgendaTimePickerDialog(
     initialMinuteOfDay: Int,
-    onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    fun initialText(value: Int): TextFieldValue {
-        val text = String.format(Locale.CHINA, "%02d", value)
-        return TextFieldValue(text, selection = TextRange(0, text.length))
-    }
-
-    var hourValue by remember { mutableStateOf(initialText(initialMinuteOfDay / 60)) }
-    var minuteValue by remember { mutableStateOf(initialText(initialMinuteOfDay % 60)) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var hour by remember { mutableIntStateOf((initialMinuteOfDay / 60).coerceIn(0, 23)) }
+    var minute by remember { mutableIntStateOf((initialMinuteOfDay % 60).coerceIn(0, 59)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择提醒时间") },
+        title = { Text("选择精确时间") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = hourValue,
-                        onValueChange = { new ->
-                            val digits = new.text.filter { it.isDigit() }
-                            val value = if (digits.length <= 2) digits else digits.takeLast(2)
-                            hourValue = TextFieldValue(value, selection = TextRange(value.length))
-                        },
-                        label = { Text("时") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .width(96.dp)
-                            .onFocusChanged { focus ->
-                                if (focus.isFocused) {
-                                    hourValue = hourValue.copy(
-                                        selection = TextRange(0, hourValue.text.length)
-                                    )
-                                }
-                            },
-                    )
-                    Text(" : ", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(
-                        value = minuteValue,
-                        onValueChange = { new ->
-                            val digits = new.text.filter { it.isDigit() }
-                            val value = if (digits.length <= 2) digits else digits.takeLast(2)
-                            minuteValue = TextFieldValue(value, selection = TextRange(value.length))
-                        },
-                        label = { Text("分") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .width(96.dp)
-                            .onFocusChanged { focus ->
-                                if (focus.isFocused) {
-                                    minuteValue = minuteValue.copy(
-                                        selection = TextRange(0, minuteValue.text.length)
-                                    )
-                                }
-                            },
-                    )
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "可输入 00:00 - 23:59 的任意分钟，不必是整 5 分钟",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = String.format(Locale.CHINA, "%02d:%02d", hour, minute),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    listOf(8 * 60, 12 * 60, 18 * 60, 20 * 60).forEach { preset ->
-                        TextButton(
-                            onClick = {
-                                hourValue = initialText(preset / 60)
-                                minuteValue = initialText(preset % 60)
-                                error = null
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                        ) {
-                            Text(formatTime(preset), fontSize = 12.sp)
-                        }
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TimeUnitStepper(
+                        label = "小时",
+                        value = hour,
+                        onMinus = { hour = (hour + 23) % 24 },
+                        onPlus = { hour = (hour + 1) % 24 },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TimeUnitStepper(
+                        label = "分钟",
+                        value = minute,
+                        onMinus = { minute = (minute + 59) % 60 },
+                        onPlus = { minute = (minute + 1) % 60 },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                if (error != null) {
-                    Text(error!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    QUICK_TIMES.forEach { (m, label) ->
+                        FilterChip(
+                            selected = hour * 60 + minute == m,
+                            onClick = {
+                                hour = m / 60
+                                minute = m % 60
+                            },
+                            label = { Text(label, fontSize = 12.sp) },
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val hour = hourValue.text.toIntOrNull()
-                val minute = minuteValue.text.toIntOrNull()
-                if (hour == null || hour !in 0..23 || minute == null || minute !in 0..59) {
-                    error = "请输入 0-23 时、0-59 分"
-                } else {
-                    onConfirm(hour * 60 + minute)
-                }
-            }) { Text("确定") }
+            TextButton(onClick = { onConfirm(hour * 60 + minute) }) { Text("确定") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
@@ -907,45 +907,43 @@ private fun AgendaTimePickerDialog(
     )
 }
 
-private fun repeatLabel(item: AgendaItem, termStart: Long?): String {
-    val weekday = WEEKDAY_NAMES[item.dayOfWeek - 1]
-    return when (item.repeat) {
-        AgendaRepeat.ONCE -> "仅一次"
-        AgendaRepeat.WEEKLY -> "每周$weekday"
-        AgendaRepeat.ODD -> "单周$weekday" + if (termStart == null) "（按起始周）" else ""
-        AgendaRepeat.EVEN -> "双周$weekday" + if (termStart == null) "（按起始周）" else ""
-    }
-}
-
-private fun formatTime(minuteOfDay: Int): String {
-    val m = minuteOfDay.coerceIn(0, 24 * 60)
-    return String.format(Locale.CHINA, "%02d:%02d", m / 60, m % 60)
-}
-
-private fun formatDate(epochDay: Long): String {
-    val cal = DateUtil.calOf(epochDay)
-    return "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日 " +
-        WEEKDAY_NAMES[DateUtil.dowOf(epochDay) - 1]
-}
-
-private fun formatDateFull(epochDay: Long): String {
-    val cal = DateUtil.calOf(epochDay)
-    return "${cal.get(Calendar.YEAR)}年${cal.get(Calendar.MONTH) + 1}月" +
-        "${cal.get(Calendar.DAY_OF_MONTH)}日 " +
-        WEEKDAY_NAMES[DateUtil.dowOf(epochDay) - 1]
-}
-
-private fun openNotificationSettings(ctx: Context) {
-    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-    } else {
-        Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.parse("package:${ctx.packageName}"),
-        )
-    }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { ctx.startActivity(intent) }.onFailure {
-        Toast.makeText(ctx, "打不开系统设置", Toast.LENGTH_SHORT).show()
+@Composable
+private fun TimeUnitStepper(
+    label: String,
+    value: Int,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OutlinedButton(
+                onClick = onMinus,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.size(36.dp),
+            ) { Text("−", fontSize = 18.sp) }
+            Text(
+                text = String.format(Locale.CHINA, "%02d", value),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.width(30.dp),
+                textAlign = TextAlign.Center,
+            )
+            OutlinedButton(
+                onClick = onPlus,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.size(36.dp),
+            ) { Text("+", fontSize = 18.sp) }
+        }
     }
 }
