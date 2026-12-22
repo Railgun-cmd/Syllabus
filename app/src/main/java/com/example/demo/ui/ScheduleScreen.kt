@@ -97,13 +97,21 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
         }
     }
 
+    var skipNextAutoJump by remember { mutableStateOf(false) }
+    var resumeTrigger by remember { mutableIntStateOf(0) }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_START) {
                 today = DateUtil.today()
                 nowMinutes = DateUtil.nowMinutesOfDay()
                 nowMillis = System.currentTimeMillis()
+                if (skipNextAutoJump) {
+                    skipNextAutoJump = false
+                } else {
+                    resumeTrigger++
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -113,6 +121,10 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     val openPdf = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let { vm.importPdf(it) } }
+    val launchPdfPicker: () -> Unit = {
+        skipNextAutoJump = true
+        openPdf.launch(arrayOf("application/pdf"))
+    }
 
     var showTermPrompt by remember { mutableStateOf(false) }
 
@@ -139,23 +151,6 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
         DateUtil.currentWeekOf(meta?.termStartEpochDay, maxWeek, today)
     }
 
-    val pagerState = rememberPagerState(
-        initialPage = ((currentWeek ?: 1) - 1).coerceIn(0, maxWeek - 1),
-        pageCount = { maxWeek },
-    )
-    val selectedWeek = pagerState.currentPage + 1
-
-    // 仅在首次数据加载完成时自动定位到当周，避免从文件选择器返回时把用户正在看的周重置掉
-    var hasAutoPositioned by remember { mutableStateOf(false) }
-    LaunchedEffect(loaded, currentWeek) {
-        if (loaded && !hasAutoPositioned) {
-            hasAutoPositioned = true
-            if (currentWeek != null) {
-                pagerState.scrollToPage((currentWeek - 1).coerceIn(0, maxWeek - 1))
-            }
-        }
-    }
-
     var detailCourse by remember { mutableStateOf<Course?>(null) }
     var conflictEntries by remember { mutableStateOf<List<GridEntry>?>(null) }
     var editingCourse by remember { mutableStateOf<Course?>(null) }
@@ -166,6 +161,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     var showDatePicker by remember { mutableStateOf(false) }
     var showAgenda by remember { mutableStateOf(false) }
     var agendaEditRequest by remember { mutableStateOf<Long?>(null) }
+    var selectedWeekForAdd by remember { mutableIntStateOf(currentWeek ?: 1) }
 
     // 角标只计「启用且仍有后续提醒」的日程，排除已过期的仅一次日程
     val activeAgendaCount = remember(agenda, meta?.termStartEpochDay, nowMillis) {
@@ -193,8 +189,8 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
         return
     }
 
-    val selectedWeekStart = DateUtil.weekStartOf(meta?.termStartEpochDay, selectedWeek, today)
-    val todayInSelectedWeek = today in selectedWeekStart..(selectedWeekStart + 6)
+    val addWeekStart = DateUtil.weekStartOf(meta?.termStartEpochDay, selectedWeekForAdd, today)
+    val todayInSelectedWeekForAdd = today in addWeekStart..(addWeekStart + 6)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -215,7 +211,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                 gridCourses.isEmpty() && otherCourses.isEmpty() -> {
                     EmptyScheduleState(
                         agendaCount = activeAgendaCount,
-                        onImportPdf = { openPdf.launch(arrayOf("application/pdf")) },
+                        onImportPdf = launchPdfPicker,
                         onAddManual = {
                             editingCourse = null
                             showEditor = true
@@ -225,6 +221,28 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                 }
 
                 else -> {
+                    // 数据加载完成后再创建 PagerState，首帧直接落在当周课程（零闪烁）
+                    val pagerState = rememberPagerState(
+                        initialPage = ((currentWeek ?: 1) - 1).coerceIn(0, maxWeek - 1),
+                        pageCount = { maxWeek },
+                    )
+                    val selectedWeek = pagerState.currentPage + 1
+                    LaunchedEffect(selectedWeek) {
+                        selectedWeekForAdd = selectedWeek
+                    }
+                    // 每次重新进入 App 或修改开学日期/跨周时，自动定位到当周课程
+                    LaunchedEffect(currentWeek, resumeTrigger) {
+                        if (currentWeek != null) {
+                            val target = (currentWeek - 1).coerceIn(0, maxWeek - 1)
+                            if (pagerState.currentPage != target) {
+                                pagerState.scrollToPage(target)
+                            }
+                        }
+                    }
+
+                    val selectedWeekStart = DateUtil.weekStartOf(meta?.termStartEpochDay, selectedWeek, today)
+                    val todayInSelectedWeek = today in selectedWeekStart..(selectedWeekStart + 6)
+
                     Column(Modifier.fillMaxSize()) {
                         ScheduleHeader(
                             week = selectedWeek,
@@ -333,7 +351,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     if (showEditor) {
         CourseEditSheet(
             initial = editingCourse,
-            defaultDay = if (todayInSelectedWeek) todayDow else 1,
+            defaultDay = if (todayInSelectedWeekForAdd) todayDow else 1,
             onSave = { saved ->
                 vm.saveCourse(saved)
                 showEditor = false
@@ -383,7 +401,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
             },
             onReimportPdf = {
                 showSettings = false
-                openPdf.launch(arrayOf("application/pdf"))
+                launchPdfPicker()
             },
             onClearAll = {
                 showSettings = false
